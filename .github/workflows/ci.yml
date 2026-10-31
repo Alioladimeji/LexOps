@@ -1,0 +1,96 @@
+name: CI
+
+# Runs on every push to main and on every pull request targeting main.
+# Validates the application, Docker build, and Terraform configuration.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Minimal permissions — this workflow only reads the repository.
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Application tests
+  # ---------------------------------------------------------------------------
+  test:
+    name: Application Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install application dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r application/requirements.txt
+          pip install -r application/requirements-dev.txt
+
+      - name: Run tests
+        run: PYTHONPATH=application pytest -q application/tests
+
+  # ---------------------------------------------------------------------------
+  # Docker build (proves the image can be built from the current Dockerfile)
+  # ---------------------------------------------------------------------------
+  docker-build:
+    name: Docker Build
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            -t lexiops-api:${{ github.sha }} \
+            -f application/Dockerfile \
+            application/
+
+  # ---------------------------------------------------------------------------
+  # Terraform checks (format + validate, no AWS credentials required)
+  # ---------------------------------------------------------------------------
+  terraform:
+    name: Terraform Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.3"
+
+      - name: Terraform format check
+        run: terraform fmt -check -recursive
+        working-directory: terraform
+
+      - name: Terraform init (local validation, no S3 backend)
+        run: terraform init -backend=false
+        working-directory: terraform
+
+      - name: Terraform validate
+        run: terraform validate
+        working-directory: terraform
+
+      - name: Terraform validate — state bootstrap
+        run: |
+          terraform init -backend=false
+          terraform validate
+        working-directory: terraform/bootstrap/state
+
+      - name: Terraform validate — ECR bootstrap
+        run: |
+          terraform init -backend=false
+          terraform validate
+        working-directory: terraform/bootstrap/ecr

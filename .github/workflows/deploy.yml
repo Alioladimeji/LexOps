@@ -1,0 +1,113 @@
+name: Deploy
+
+# Deployment pipeline using GitHub OIDC — no long-lived AWS credentials.
+# Triggered manually so infrastructure and application deploys are separate
+# processes under explicit human control.
+#
+# Required GitHub repository variables (Settings → Variables → Actions):
+#   AWS_REGION          e.g. us-west-1
+#   AWS_DEPLOY_ROLE_ARN e.g. arn:aws:iam::123456789012:role/lexiops-github-deploy
+#   ECR_REPOSITORY      e.g. lexiops
+#   ECS_CLUSTER         e.g. lexiops-dev
+#   ECS_SERVICE         e.g. lexiops-dev
+#   ECS_TASK_FAMILY     e.g. lexiops-dev
+#   ECS_CONTAINER_NAME  e.g. lexiops-app
+#
+# Note on GitHub Actions pinning:
+#   The actions below are pinned to release tags. For a hardened production
+#   pipeline, pin each action to its full commit SHA instead (e.g.
+#   actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683). This prevents
+#   a compromised action tag from running different code in your pipeline.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "dev"
+        type: choice
+        options: [dev, staging]
+
+# OIDC requires id-token: write to exchange a GitHub token for AWS credentials.
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Build and Deploy
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Exchange the GitHub OIDC token for temporary AWS credentials.
+      # No static AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY are used.
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: github-deploy-${{ github.run_id }}
+
+      - name: Authenticate with Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Build and push using the Git commit SHA as the image tag.
+      # Immutable tags (enforced in ECR) prevent overwriting a deployed revision.
+      - name: Build and push Docker image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build \
+            -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            -f application/Dockerfile \
+            application/
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      # Fetch the current task definition and update the container image URI.
+      - name: Download current task definition
+        env:
+          ECS_TASK_FAMILY: ${{ vars.ECS_TASK_FAMILY }}
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition "$ECS_TASK_FAMILY" \
+            --query taskDefinition \
+            > task-definition.json
+
+      - name: Update container image in task definition
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: ${{ vars.ECS_CONTAINER_NAME }}
+          image: ${{ steps.build-image.outputs.image }}
+
+      # Register the new task definition revision and update the ECS service.
+      # Waits for the service to reach a stable state before the job succeeds.
+      - name: Deploy new task definition to ECS
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          service: ${{ vars.ECS_SERVICE }}
+          cluster: ${{ vars.ECS_CLUSTER }}
+          wait-for-service-stability: true
+
+      - name: Verify deployment
+        env:
+          ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+          ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+        run: |
+          aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query "services[0].{Status:status,Running:runningCount,Desired:desiredCount}" \
+            --output table

@@ -1,0 +1,78 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls:*)",
+      "Bash(find:*)",
+      "Bash(grep:*)",
+      "Bash(rg:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(echo:*)",
+      "Bash(python:*)",
+      "Bash(python3:*)",
+      "Bash(pip install:*)",
+      "Bash(pytest:*)",
+      "Bash(docker build:*)",
+      "Bash(docker run:*)",
+      "Bash(docker images:*)",
+      "Bash(terraform fmt:*)",
+      "Bash(terraform init:*)",
+      "Bash(terraform validate:*)",
+      "Bash(terraform plan:*)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "Bash(git diff:*)",
+      "Bash(git branch:*)",
+      "Bash(git show:*)",
+      "Read",
+      "Edit",
+      "Write"
+    ],
+    "deny": [
+      "Bash(terraform apply*)",
+      "Bash(terraform destroy*)",
+      "Bash(terraform import*)",
+      "Bash(terraform state*)",
+      "Bash(terraform force-unlock*)",
+      "Bash(terraform refresh*)",
+      "Bash(aws iam create*)",
+      "Bash(aws iam delete*)",
+      "Bash(aws iam attach*)",
+      "Bash(aws iam detach*)",
+      "Bash(aws iam put*)",
+      "Bash(aws iam add*)",
+      "Bash(aws iam remove*)",
+      "Bash(aws iam update*)",
+      "Bash(aws secretsmanager get-secret-value*)",
+      "Bash(aws secretsmanager create-secret*)",
+      "Bash(aws secretsmanager put-secret-value*)",
+      "Bash(aws secretsmanager delete-secret*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean -f*)",
+      "Bash(git branch -D*)",
+      "Bash(aws s3 rb*)",
+      "Bash(aws s3 rm*)",
+      "Bash(aws dynamodb delete-table*)",
+      "Bash(aws ecs delete-cluster*)",
+      "Bash(aws ecs delete-service*)",
+      "Bash(rm -rf*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $(git rev-parse --show-toplevel)/scripts/guardrails/pre_tool_use.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
